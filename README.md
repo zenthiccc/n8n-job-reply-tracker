@@ -1,8 +1,105 @@
 # Job Reply Tracker
 
-A self-hosted [n8n](https://n8n.io) workflow that watches Gmail for replies to job applications. It has an AI CLI sort and summarise each reply, logs it to a Google Sheet next to the application it answers, and sends a push notification to your phone. Every morning at 8 it pushes a digest of the replies you haven't handled yet. Everything else in the inbox is ignored.
+**An AI-assisted inbox triage pipeline for a job search.** A self-hosted [n8n](https://n8n.io) workflow watches Gmail for replies to job applications, has an LLM classify and summarise each one, links it to the application it answers, logs it to Google Sheets and pushes it to my phone. Every morning at 8 it sends a digest of the replies I haven't dealt with yet.
+
+> **In daily use since December 2026.** 10/10 on the labelled sample set · about 6 s per email · read-only Gmail access · no API keys or per-call AI costs · 11 offline tests for the workflow logic.
 
 ![The n8n workflow: Gmail Trigger → Normalize + filter → Classify (bridge) → Job replies only → Collect reply → Get applications → Match application → Append to Sheet → Push to phone (ntfy)](docs/workflow.png)
+
+## At a glance
+
+| | |
+|---|---|
+| **Problem** | Replies to applications (interview invites, screening questions, test tasks, rejections, offers) arrive mixed in with newsletters, job alerts and receipts, some relayed through onlinejobs.ph. Deadlines in them are easy to miss. |
+| **Solution** | An event-driven pipeline: Gmail → filter → LLM classification with a fixed JSON schema → deterministic matching to an applications log → Google Sheet + phone notification, plus a scheduled daily digest. |
+| **What it shows** | Workflow automation in n8n · LLM integration with structured output and prompt-injection hardening · OAuth scope minimisation · data modelling in Google Sheets and Forms · testing low-code logic outside the tool · privacy-first handling of real personal data. |
+
+## Tech stack
+
+| Layer | Technology | Role |
+|---|---|---|
+| Orchestration | **n8n 3.5** (self-hosted), **Docker Compose** | Two workflows: the reply pipeline (Gmail Trigger, polling every minute) and the 08:00 digest (Schedule Trigger) |
+| AI classification | **Claude Code CLI** (`claude -p`, headless) or **Antigravity CLI** (`agy -p`) | Sorts each email into 7 categories and extracts employer, summary and next step as JSON |
+| AI bridge | **Python 3** (standard library only), **macOS launchd** | A local HTTP service (`127.0.0.1:8765`) that n8n calls, so the CLI can use the host's subscription login |
+| Data | **Google Sheets** (Replies, Applications), **Google Forms** | Reply log, application log, `ARRAYFORMULA` columns for ids, reply counts and last reply |
+| Email | **Gmail API** via OAuth 2.0, `gmail.readonly` scope only | Source of replies; the workflow can't send, label or delete mail |
+| Notifications | **ntfy** (ntfy.sh + phone app) | Per-reply push and the morning digest |
+| Logic and tests | **JavaScript** (n8n Code nodes), **Node.js** (`node:assert`, no packages), **Bash** | Normalising, matching and digest code, run offline against synthetic data straight from the workflow JSON |
+
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph Google["Google (OAuth 2.0, Personal-mode client)"]
+        Gmail[("Gmail<br/>read-only")]
+        Form["Google Form<br/>Job application log"]
+        Sheet[("Google Sheet<br/>Replies · Applications")]
+    end
+
+    subgraph Mac["Host machine (macOS)"]
+        subgraph Docker["Docker"]
+            Reply["n8n workflow<br/>Reply pipeline"]
+            Digest["n8n workflow<br/>Morning digest (08:00)"]
+        end
+        Bridge["Classify bridge<br/>Python, launchd<br/>127.0.0.1:8765"]
+        CLI["claude -p / agy -p<br/>headless, no tools"]
+    end
+
+    LLM(["Anthropic / Google<br/>LLM"])
+    Ntfy(["ntfy.sh"])
+    Phone["Phone<br/>ntfy app"]
+
+    Gmail -- "poll every minute" --> Reply
+    Reply -- "POST /classify" --> Bridge
+    Bridge --> CLI --> LLM
+    Form -- "new application" --> Sheet
+    Sheet -- "read Applications" --> Reply
+    Reply -- "append to Replies" --> Sheet
+    Reply -- "push per reply" --> Ntfy
+    Sheet -- "read Replies" --> Digest
+    Digest -- "daily digest" --> Ntfy
+    Ntfy --> Phone
+```
+
+**One email, end to end:**
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant G as Gmail
+    participant N as n8n (reply workflow)
+    participant B as Classify bridge
+    participant L as claude -p
+    participant S as Google Sheet
+    participant P as Phone (ntfy)
+
+    N->>G: Poll: new inbox mail since the last cursor
+    G-->>N: Message (headers + raw body)
+    N->>N: Normalize + filter (plain text, 4,000 chars, onlinejobs.ph rules)
+    N->>B: POST /classify {sender, subject, body}
+    B->>L: Prompt (email as data, JSON schema, tools disabled)
+    L-->>B: {category, confidence, employer, summary, next_step}
+    B-->>N: Validated JSON
+    alt not_job_related
+        N->>N: Drop
+    else job reply
+        N->>S: Read Applications (once per run)
+        N->>N: Match application (email → domain → company → role)
+        N->>S: Append row to Replies
+        N->>P: Push "interview: Brightloop Labs"
+    end
+```
+
+## Key design decisions
+
+- **LLM through a local bridge instead of an API node.** The headless CLI runs on an existing Claude (or Google) subscription, so there are no API keys and no per-call cost. n8n runs in Docker and can't use the host's CLI login, so a small standard-library Python service on the host does the call. Swapping in n8n's Text Classifier node with an API key is a one-node change (see below).
+- **Structured output, untrusted input.** Email text is treated as data: the CLI runs with all tools disabled (`claude --tools ""`) or in plan mode (`agy`), in an empty temporary folder, and the bridge only passes on JSON that matches a fixed schema. n8n never executes model output.
+- **Deterministic matching, not AI matching.** Replies are linked to applications by ordered, explainable rules (contact email, company domain, company name, role in the subject). Ambiguous matches are left empty rather than guessed, and the digest flags them.
+- **Least privilege.** Gmail access is limited to `gmail.readonly`; the Google client runs in Google's Personal mode (one account, no unverified-app screen, no 7-day token expiry). Secrets (ntfy topic, Sheet ID) live in `.env` and reach the workflow through `$env`, so the exported JSON is safe to commit.
+- **Fail-safe defaults.** If the Applications tab can't be read, replies are still logged and pushed, just unmatched. Restarts never re-send old mail: the trigger keeps a cursor of the last message it handled.
+- **Testable low-code.** `scripts/test_workflows.mjs` pulls the JavaScript out of the workflow JSON and runs it against synthetic replies and applications, so the matching and digest logic is tested without n8n running.
+
+## Screenshots
 
 ![The Replies tab with six made-up replies (interview, screening question, test task, rejection, offer, other), each with its matched application and application_id; the offer from Northpeak has none](docs/sheet.png)
 
@@ -12,7 +109,7 @@ A self-hosted [n8n](https://n8n.io) workflow that watches Gmail for replies to j
 
 *All screenshots use made-up data from [`samples/`](samples/) in a demo copy of the Sheet.*
 
-## How it works
+## How it works in detail
 
 1. **Gmail Trigger** checks the inbox every minute (search `in:inbox -category:promotions -category:social -category:forums`, read and unread).
 2. **Normalize + filter** (Code node) pulls out sender, Reply-To, subject and the plain-text body (trimmed to 4,000 characters). It drops onlinejobs.ph mail unless it's an employer message relayed through the site's contact form.
@@ -49,7 +146,7 @@ On the 10 made-up emails in [`samples/`](samples/) (one per category, plus 4 tha
 - macOS with **Docker Desktop**. The bridge is installed as a macOS launch agent. On Linux, run `python3 scripts/classify_bridge.py serve` under systemd instead.
 - **Python 3.9+** (standard library only).
 - **Claude Code** (`claude`), logged in with a Claude subscription, **or** **Antigravity CLI** (`agy`), logged in with a Google account.
-- A **Google account** (Gmail and Sheets) and a Google Cloud project (free) for the OAuth client.
+- A **Google account** (Gmail, Sheets, Forms) and a free Google Cloud project for the OAuth client (created in step 4).
 - The **ntfy** app on your phone (free, no account).
 
 ## Setup
@@ -86,17 +183,16 @@ docker compose up -d
 
 Open http://localhost:5678 and create the owner account. It's a local login only. The first time, n8n shows a short survey and offers a free license key: both are optional.
 
-### 4. Create the Google OAuth client
+### 4. Create the Google OAuth client (Personal mode)
 
 In the [Google Cloud console](https://console.cloud.google.com):
 
-1. Create a project, for example `job-reply-tracker`.
-2. **APIs & Services → Library:** enable the **Gmail API**, the **Google Sheets API** and the **Google Drive API**. Sheets needs Drive.
-3. **Google Auth Platform:**
-   - Set up the consent screen with Audience **External**.
-   - Leave it in **Testing**.
-   - Add your own Gmail address as a **test user**.
-4. **Clients → Create client**, type **Web application**, authorized redirect URI `http://localhost:5678/rest/oauth2-credential/callback`. Keep the client ID and secret for the next step, and out of the repo.
+1. Open **Google Auth Platform → Personal mode onboarding** ([direct link](https://console.cloud.google.com/auth/overview/personal)). It creates a new project and an OAuth client that only your own Google account can use. Such a client needs no verification, shows no "unverified app" screen, and its logins don't expire after 7 days.
+2. Choose **Web application**, give it a name, and add the authorized redirect URI `http://localhost:5678/rest/oauth2-credential/callback`. Tick the User Data Policy box and click **Continue**.
+3. Copy the client ID and secret from the dialog. Google shows the secret only once; **Download JSON** keeps a copy. Keep both out of the repo.
+4. In the new project (Google names it `personal-mode-app`), **APIs & Services → Library**: enable the **Gmail API**, the **Google Sheets API** and the **Google Drive API**. Sheets needs Drive.
+
+*Alternative:* a classic **External** app in **Testing** with yourself as a test user also works, but its logins expire every 7 days, and moving it to production needs a public home page and privacy policy.
 
 ### 5. Add the credentials in n8n
 
@@ -105,7 +201,7 @@ Do this twice in n8n (**Overview → Credentials → Create credential**), once 
 1. Paste the client ID and secret.
 2. **Gmail only:** turn on **Custom Scopes** and replace **Enabled Scopes** with `https://www.googleapis.com/auth/gmail.readonly`. The workflow only reads mail, so n8n doesn't need n8n's default full access (read, send, delete).
 3. Click **Sign in with Google**.
-4. On "Google hasn't verified this app", click **Continue**. That's expected for your own app in Testing. For Gmail, the access list should only mention reading your email.
+4. Allow access. For Gmail, the list should only mention reading your email. (With a Testing-mode app instead of Personal mode, click **Continue** on "Google hasn't verified this app" first.)
 
 ### 6. Create the Sheet and the application Form
 
@@ -171,7 +267,7 @@ The matching and digest code is also tested offline, straight from the workflow 
 
 - It works while the Mac is awake and Docker Desktop is open. The bridge starts at login.
 - Mail that arrives while n8n is stopped, read or not, is picked up once when it starts again (up to 10 per poll). Restarts don't re-send old mail: the trigger remembers the time of the last message it handled.
-- **Google logins expire every 7 days** while the OAuth app is in Testing. When runs fail with an auth error, open each credential in n8n and sign in again. Publishing the app would avoid this, but Gmail scopes then need Google's verification.
+- **Google logins:** with a Personal-mode client they don't expire on a schedule. With a Testing-mode app they expire every 7 days: when runs fail with an auth error, open each credential in n8n and sign in again.
 - Times are written in `Asia/Manila`. Change `GENERIC_TIMEZONE` and `TZ` in `docker-compose.yml`, the zone in the **Append to Sheet** `received_at` expression, both workflows' timezone setting, and the `+08:00` offset in the digest's **Open replies** node.
 - After editing a workflow in n8n, run `node scripts/test_workflows.mjs` and `scripts/export.sh` and commit `workflows/`. The script strips the owner block, timestamps and version IDs. It refuses to export if any test data is pinned, or if the file contains a gmail/yahoo/icloud/outlook address.
 
