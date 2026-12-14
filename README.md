@@ -29,35 +29,38 @@
 ## Architecture
 
 ```mermaid
-flowchart LR
-    subgraph Google["Google (OAuth 2.0, Personal-mode client)"]
-        Gmail[("Gmail<br/>read-only")]
-        Form["Google Form<br/>Job application log"]
-        Sheet[("Google Sheet<br/>Replies · Applications")]
+flowchart TB
+    subgraph Google["Google · OAuth 2.0"]
+        direction LR
+        Form["Google Form"]
+        Sheet[("Google Sheet")]
+        Gmail[("Gmail")]
     end
 
-    subgraph Mac["Host machine (macOS)"]
-        subgraph Docker["Docker"]
-            Reply["n8n workflow<br/>Reply pipeline"]
-            Digest["n8n workflow<br/>Morning digest (08:00)"]
+    subgraph Mac["Host machine · macOS"]
+        direction LR
+        subgraph Docker["Docker · n8n"]
+            Reply["Reply workflow"]
+            Digest["Digest workflow"]
         end
-        Bridge["Classify bridge<br/>Python, launchd<br/>127.0.0.1:8765"]
-        CLI["claude -p / agy -p<br/>headless, no tools"]
+        Bridge["Classify bridge<br/>Python"]
+        CLI["claude -p"]
     end
 
-    LLM(["Anthropic / Google<br/>LLM"])
+    LLM(["LLM"])
     Ntfy(["ntfy.sh"])
-    Phone["Phone<br/>ntfy app"]
+    Phone["Phone"]
 
-    Gmail -- "poll every minute" --> Reply
+    Form -- "applications" --> Sheet
+    Gmail -- "new mail<br/>(read-only)" --> Reply
     Reply -- "POST /classify" --> Bridge
-    Bridge --> CLI --> LLM
-    Form -- "new application" --> Sheet
-    Sheet -- "read Applications" --> Reply
-    Reply -- "append to Replies" --> Sheet
-    Reply -- "push per reply" --> Ntfy
-    Sheet -- "read Replies" --> Digest
-    Digest -- "daily digest" --> Ntfy
+    Bridge --> CLI
+    CLI --> LLM
+    Sheet -- "applications" --> Reply
+    Reply -- "new row" --> Sheet
+    Sheet -- "open replies<br/>08:00" --> Digest
+    Reply -- "push" --> Ntfy
+    Digest -- "digest" --> Ntfy
     Ntfy --> Phone
 ```
 
@@ -67,11 +70,11 @@ flowchart LR
 sequenceDiagram
     autonumber
     participant G as Gmail
-    participant N as n8n (reply workflow)
-    participant B as Classify bridge
+    participant N as n8n
+    participant B as Bridge
     participant L as claude -p
-    participant S as Google Sheet
-    participant P as Phone (ntfy)
+    participant S as Sheet
+    participant P as Phone
 
     N->>G: Poll: new inbox mail since the last cursor
     G-->>N: Message (headers + raw body)
