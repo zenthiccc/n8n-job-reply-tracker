@@ -1,0 +1,10 @@
+From: Sam Ortega <sam@lumenreach.example.com>
+Subject: Re: Make.com / n8n specialist application
+
+Hi Alex,
+
+Thanks for applying, I've passed your profile to our CTO. Before he reviews it, could you send a PDF copy of your resume and links to 2 automations you've built? A GitHub repo or short video is fine.
+
+Cheers,
+Sam
+LumenReach

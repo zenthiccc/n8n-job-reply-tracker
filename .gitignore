@@ -1,0 +1,8 @@
+.env
+*.credentials.json
+credentials/
+n8n_data/
+.DS_Store
+.venv/
+__pycache__/
+node_modules/

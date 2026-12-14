@@ -1,0 +1,10 @@
+From: Careers at Orbitwave <no-reply@careers.orbitwave.example.com>
+Subject: We've received your application
+
+Hi Alex,
+
+Thank you for applying for the Automation Engineer position at Orbitwave. This is an automated confirmation that your application was received.
+
+Our team reviews every application. If your profile matches what we're looking for, someone will contact you.
+
+Please do not reply to this email.

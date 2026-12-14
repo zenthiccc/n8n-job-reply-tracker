@@ -1,0 +1,12 @@
+From: The Automation Weekly <hello@automationweekly.example.com>
+Subject: 5 AI agent workflows you can build this weekend
+
+This week in automation:
+
+1. Turn your inbox into a CRM with three nodes
+2. Why "human in the loop" beats full autonomy
+3. Prompt caching explained in 90 seconds
+4. Interview: how a solo founder automates support
+5. Our new course is 40% off until Sunday
+
+Unsubscribe | Manage preferences

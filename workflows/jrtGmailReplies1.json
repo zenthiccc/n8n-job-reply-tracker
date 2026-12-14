@@ -1,0 +1,444 @@
+{
+  "id": "jrtGmailReplies1",
+  "name": "Job Reply Tracker",
+  "description": null,
+  "active": false,
+  "isArchived": false,
+  "nodes": [
+    {
+      "parameters": {
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyMinute"
+            }
+          ]
+        },
+        "simple": false,
+        "filters": {
+          "q": "in:inbox -category:promotions -category:social -category:forums",
+          "readStatus": "both",
+          "includeSpamTrash": false
+        },
+        "options": {}
+      },
+      "id": "6d1f3a52-1b7e-4c1e-9a10-000000000001",
+      "name": "Gmail Trigger",
+      "type": "n8n-nodes-base.gmailTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "j3pIEkl5p4M2UF2m",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Flatten each Gmail message into the fields the bridge and the Sheet need (PLAN.md -> Data model),\n// and drop onlinejobs.ph mail that isn't a relayed employer message (PLAN.md gotcha 5).\nconst ONLINEJOBS = 'support@onlinejobs.ph';\nconst RELAY_FOOTER = 'Sent via OnlineJobs.ph contact form';\nconst BODY_LIMIT = 4000; // PLAN.md gotcha 3\n\nconst htmlToText = (html) => (html || '')\n  .replace(/<(script|style)[\\s\\S]*?<\\/\\1>/gi, ' ')\n  .replace(/<br\\s*\\/?>|<\\/(p|div|li|tr|h\\d)>/gi, '\\n')\n  .replace(/<[^>]+>/g, ' ')\n  .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')\n  .replace(/[ \\t]+/g, ' ').replace(/\\n\\s*\\n+/g, '\\n\\n').trim();\n\nconst out = [];\nfor (const [i, item] of $input.all().entries()) {\n  const m = item.json;\n  const fromAddress = (m.from?.value?.[0]?.address || '').toLowerCase();\n  const body = (m.text || htmlToText(m.html)).trim();\n  if (fromAddress === ONLINEJOBS && !body.includes(RELAY_FOOTER)) continue;\n  out.push({ json: {\n    message_id: m.id,\n    thread_id: m.threadId,\n    received_at: m.date,\n    from: m.from?.text || '',\n    // For onlinejobs.ph relays the real employer is Reply-To (PLAN.md gotcha 5).\n    sender: (fromAddress === ONLINEJOBS && m.replyTo?.text) ? m.replyTo.text : (m.from?.text || ''),\n    from_address: fromAddress,\n    reply_to: m.replyTo?.text || '',\n    subject: m.subject || '',\n    body: body.slice(0, BODY_LIMIT),\n    gmail_link: `https://mail.google.com/mail/u/0/#all/${m.id}`,\n  }, pairedItem: { item: i } });\n}\nreturn out;"
+      },
+      "id": "6d1f3a52-1b7e-4c1e-9a10-000000000002",
+      "name": "Normalize + filter",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://host.docker.internal:8765/classify",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ from: $json.from, reply_to: $json.reply_to, subject: $json.subject, body: $json.body }) }}",
+        "options": {
+          "timeout": 180000
+        }
+      },
+      "id": "6d1f3a52-1b7e-4c1e-9a10-000000000003",
+      "name": "Classify (bridge)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "6d1f3a52-1b7e-4c1e-9a10-0000000000c1",
+              "leftValue": "={{ $json.category }}",
+              "rightValue": "not_job_related",
+              "operator": {
+                "type": "string",
+                "operation": "notEquals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "6d1f3a52-1b7e-4c1e-9a10-000000000004",
+      "name": "Job replies only",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2.2,
+      "position": [
+        720,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// One flat record per job reply: the email fields from \"Normalize + filter\" plus the bridge's\n// verdict. Later nodes read $json only (PLAN.md milestone 5 -> Matching).\nconst mail = $('Normalize + filter').item.json;\nreturn {\n  json: {\n    message_id: mail.message_id,\n    received_at: mail.received_at,\n    sender: mail.sender,\n    from_address: mail.from_address,\n    reply_to: mail.reply_to,\n    subject: mail.subject,\n    gmail_link: mail.gmail_link,\n    category: $json.category,\n    confidence: $json.confidence,\n    employer: $json.employer || '',\n    summary: $json.summary || '',\n    next_step: $json.next_step || '',\n  },\n};\n"
+      },
+      "id": "6d1f3a52-1b7e-4c1e-9a10-000000000007",
+      "name": "Collect reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        960,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.JRT_SHEET_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Applications",
+          "mode": "name"
+        },
+        "options": {}
+      },
+      "id": "6d1f3a52-1b7e-4c1e-9a10-000000000008",
+      "name": "Get applications",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1200,
+        0
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "3qF90hwRl0rbdmAT",
+          "name": "Google Sheets account"
+        }
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "notes": "Reads the Applications tab once per run. Continues on error so a missing tab never loses a reply."
+    },
+    {
+      "parameters": {
+        "jsCode": "// Link each job reply to the application it answers (PLAN.md milestone 5 -> Matching).\n// Replies come from \"Collect reply\"; applications from the Sheet's Applications tab (read once).\n// First rule that hits wins:\n//   1. sender address (Reply-To for onlinejobs.ph relays) = Contact email\n//   2. same company domain as Contact email or Job link (free mail and job boards ignored)\n//   3. Company name matches the bridge's employer, or appears in the subject\n//   4. Role appears in the subject (onlinejobs.ph subjects are \"<job title> - <your name>\")\n// Rules 1-2 pick the latest application (highest row: form rows are only appended) on a tie;\n// rules 3-4 need exactly one candidate.\nconst FREE_MAIL = new Set(['gmail.com', 'googlemail.com', 'yahoo.com', 'ymail.com', 'outlook.com', 'hotmail.com',\n  'live.com', 'msn.com', 'icloud.com', 'me.com', 'aol.com', 'proton.me', 'protonmail.com', 'gmx.com', 'zoho.com']);\nconst JOB_BOARDS = new Set(['onlinejobs.ph', 'linkedin.com', 'indeed.com', 'jobstreet.com', 'jobstreet.com.ph',\n  'glassdoor.com', 'upwork.com', 'kalibrr.com', 'greenhouse.io', 'lever.co', 'workable.com', 'smartrecruiters.com',\n  'myworkdayjobs.com', 'ashbyhq.com', 'bamboohr.com', 'breezy.hr', 'recruitee.com', 'google.com', 'forms.gle']);\n// Suffixes under which the company is one label further left (also the reserved example.* domains used in samples/).\nconst SUFFIXES = /^(com|co|org|net|gov|edu|ac)\\.[a-z]{2}$|^example\\.(com|org|net)$/;\n\nconst lower = (s) => String(s ?? '').trim().toLowerCase();\nconst emailIn = (s) => (lower(s).match(/[a-z0-9._%+-]+@[a-z0-9.-]+\\.[a-z]{2,}/) || [''])[0];\nconst domainOf = (s) => {\n  const t = lower(s);\n  if (!t) return '';\n  const host = t.includes('@') && !t.includes('/') ? t.split('@').pop() : ((t.match(/^(?:[a-z]+:\\/\\/)?([^/?#:@\\s]+)/) || [])[1] || '');\n  const parts = host.replace(/^www\\./, '').split('.').filter(Boolean);\n  if (parts.length < 2) return '';\n  const n = parts.length >= 3 && SUFFIXES.test(parts.slice(-2).join('.')) ? 3 : 2;\n  return parts.slice(-n).join('.');\n};\nconst usableDomain = (d) => d && !FREE_MAIL.has(d) && !JOB_BOARDS.has(d);\nconst norm = (s) => lower(s).normalize('NFKD').replace(/[̀-ͯ]/g, '')\n  .replace(/[^a-z0-9]+/g, ' ')\n  .replace(/\\b(inc|llc|ltd|corp|corporation|co|company|limited|plc|gmbh|pte|pty|the)\\b/g, ' ')\n  .replace(/\\s+/g, ' ').trim();\nconst hasPhrase = (hay, needle) => needle.length >= 3 && ` ${hay} `.includes(` ${needle} `);\n\nconst apps = $input.all().map((i) => i.json)\n  .filter((a) => a && !a.error && String(a.id ?? '').trim() && (a.Company || a.Role))\n  .map((a) => ({\n    id: String(a.id).trim(),\n    label: [a.Company, a.Role].map((s) => String(s ?? '').trim()).filter(Boolean).join(' – '),\n    email: emailIn(a['Contact email']),\n    domains: [domainOf(emailIn(a['Contact email'])), domainOf(a['Job link'])].filter(usableDomain),\n    company: norm(a.Company),\n    role: norm(a.Role),\n    row: Number(a.row_number) || 0,\n  }));\nconst latest = (list) => [...list].sort((x, y) => y.row - x.row)[0];\n\nconst match = (r) => {\n  const address = emailIn(r.from_address === 'support@onlinejobs.ph' && r.reply_to ? r.reply_to : r.sender) || emailIn(r.from_address);\n  const byEmail = apps.filter((a) => address && a.email === address);\n  if (byEmail.length) return latest(byEmail);\n  const domain = domainOf(address);\n  const byDomain = usableDomain(domain) ? apps.filter((a) => a.domains.includes(domain)) : [];\n  if (byDomain.length) return latest(byDomain);\n  const employer = norm(r.employer);\n  const subject = norm(r.subject);\n  const byCompany = apps.filter((a) => a.company.length >= 3 && (\n    (employer && (employer === a.company || hasPhrase(employer, a.company) || hasPhrase(a.company, employer)))\n    || hasPhrase(subject, a.company)));\n  if (byCompany.length === 1) return byCompany[0];\n  if (byCompany.length > 1) return null;\n  const byRole = apps.filter((a) => a.role.length >= 3 && hasPhrase(subject, a.role));\n  return byRole.length === 1 ? byRole[0] : null;\n};\n\nreturn $('Collect reply').all().map((item) => {\n  const app = match(item.json);\n  return { json: { ...item.json, application: app ? app.label : '', application_id: app ? app.id : '' } };\n});\n"
+      },
+      "id": "6d1f3a52-1b7e-4c1e-9a10-000000000009",
+      "name": "Match application",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.JRT_SHEET_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "gid=0",
+          "mode": "list",
+          "cachedResultName": "Replies"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "received_at": "={{ DateTime.fromISO($json.received_at).setZone('Asia/Manila').toFormat('yyyy-MM-dd HH:mm') }}",
+            "from": "={{ $json.sender }}",
+            "employer": "={{ $json.employer }}",
+            "subject": "={{ $json.subject }}",
+            "category": "={{ $json.category }}",
+            "confidence": "={{ $json.confidence }}",
+            "summary": "={{ $json.summary }}",
+            "next_step": "={{ $json.next_step }}",
+            "gmail_link": "={{ $json.gmail_link }}",
+            "status": "new",
+            "application": "={{ $json.application }}",
+            "application_id": "={{ $json.application_id }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "received_at",
+              "displayName": "received_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "from",
+              "displayName": "from",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "employer",
+              "displayName": "employer",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "subject",
+              "displayName": "subject",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "category",
+              "displayName": "category",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "confidence",
+              "displayName": "confidence",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "summary",
+              "displayName": "summary",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "next_step",
+              "displayName": "next_step",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "gmail_link",
+              "displayName": "gmail_link",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "application",
+              "displayName": "application",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "application_id",
+              "displayName": "application_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "6d1f3a52-1b7e-4c1e-9a10-000000000005",
+      "name": "Append to Sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1680,
+        0
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "3qF90hwRl0rbdmAT",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.NTFY_SERVER }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  topic: $env.NTFY_TOPIC,\n  title: $json.category.replace(/_/g, ' ') + ': ' + ($json.employer || $json.sender),\n  message: $json.summary + ($json.next_step ? '\\nNext: ' + $json.next_step : '') + '\\n' + ($json.application ? 'Application: ' + $json.application : 'No matching application'),\n  click: $json.gmail_link,\n  tags: [{ interview: 'calendar', screening_question: 'question', test_task: 'hammer_and_wrench', offer: 'tada', rejection: 'x' }[$json.category] || 'briefcase'],\n  priority: ['interview', 'offer', 'test_task', 'screening_question'].includes($json.category) ? 4 : 3\n}) }}",
+        "options": {}
+      },
+      "id": "6d1f3a52-1b7e-4c1e-9a10-000000000006",
+      "name": "Push to phone (ntfy)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1920,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Gmail Trigger": {
+      "main": [
+        [
+          {
+            "node": "Normalize + filter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize + filter": {
+      "main": [
+        [
+          {
+            "node": "Classify (bridge)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify (bridge)": {
+      "main": [
+        [
+          {
+            "node": "Job replies only",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Job replies only": {
+      "main": [
+        [
+          {
+            "node": "Collect reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Collect reply": {
+      "main": [
+        [
+          {
+            "node": "Get applications",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get applications": {
+      "main": [
+        [
+          {
+            "node": "Match application",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Match application": {
+      "main": [
+        [
+          {
+            "node": "Append to Sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Append to Sheet": {
+      "main": [
+        [
+          {
+            "node": "Push to phone (ntfy)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Manila"
+  },
+  "meta": null,
+  "nodeGroups": [],
+  "pinData": {},
+  "sourceWorkflowId": null,
+  "tags": []
+}

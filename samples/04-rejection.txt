@@ -1,0 +1,13 @@
+From: Marco Bell <marco.bell@tidewater.example.net>
+Subject: Your application for Junior AI Developer
+
+Dear Alex,
+
+Thank you for your interest in the Junior AI Developer position and for the time you put into your application.
+
+After careful review, we have decided to move forward with other candidates whose experience more closely matches our current needs. We'll keep your details on file for future openings.
+
+We wish you the best in your search.
+
+Marco Bell
+Tidewater Analytics

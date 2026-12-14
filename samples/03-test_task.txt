@@ -1,0 +1,12 @@
+From: Hiring Team <jobs@quillstack.example.org>
+Subject: Next step: paid trial task for the AI Automation role
+
+Hi Alex,
+
+Congrats on moving forward. The next step is a short paid trial (2 hours, USD 30):
+
+Build a small automation that reads new rows from the attached sample spreadsheet, tags each row as "lead" or "spam" with an LLM, and posts leads to a Slack channel. Send a Loom walkthrough and your export by Friday 18 Dec, 6 PM Manila time.
+
+Reply to confirm you're taking it on.
+
+Quillstack Hiring Team

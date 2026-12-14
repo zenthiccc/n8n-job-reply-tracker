@@ -1,0 +1,13 @@
+From: Cloudnest Billing <billing@cloudnest.example.com>
+Subject: Your receipt for December - Cloudnest Starter plan
+
+Hi Alex,
+
+Thanks for your payment.
+
+Plan: Starter (monthly)
+Amount: USD 5.00
+Card: Visa ending 0000
+Date: 13 Dec 2026
+
+You can download invoices from your account dashboard.

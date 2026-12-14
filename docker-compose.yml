@@ -1,0 +1,23 @@
+# n8n for Job Reply Tracker. Facts behind these values: PLAN.md → Verified facts.
+services:
+  n8n:
+    image: n8nio/n8n
+    container_name: n8n
+    restart: unless-stopped
+    ports:
+      - "5678:5678"
+    environment:
+      - GENERIC_TIMEZONE=Asia/Manila
+      - TZ=Asia/Manila
+      - N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS=true
+      - NTFY_SERVER=${NTFY_SERVER}
+      - NTFY_TOPIC=${NTFY_TOPIC}
+      - JRT_SHEET_ID=${JRT_SHEET_ID}
+      - N8N_BLOCK_ENV_ACCESS_IN_NODE=false   # workflows read NTFY_* and JRT_SHEET_ID via $env (PLAN.md gotcha 4)
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - ./workflows:/home/node/workflows
+    extra_hosts:
+      - "host.docker.internal:host-gateway"   # reach the Mac's classify bridge at http://host.docker.internal:8765
+volumes:
+  n8n_data:
