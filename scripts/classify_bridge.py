@@ -112,6 +112,22 @@ def extract_json(text):
     return None
 
 
+def fence(text):
+    """Email text can't open or close the prompt's <email> block (it's untrusted data)."""
+    return re.sub(r"<(/?)(email)\b", lambda m: "\u2039" + m.group(1) + m.group(2), text or "", flags=re.I)
+
+
+def normalize(result):
+    """Coerce the model's answer to the schema's types: the agy fallback path isn't schema-checked."""
+    try:
+        confidence = min(1.0, max(0.0, float(result.get("confidence"))))
+    except (TypeError, ValueError):
+        confidence = 0.0
+    text = lambda k: result.get(k) if isinstance(result.get(k), str) else ""
+    return {"category": result["category"], "confidence": confidence, "employer": text("employer"),
+            "summary": text("summary"), "next_step": text("next_step")}
+
+
 def build_command(cli, prompt, model):
     """(argv, stdin) for one headless call. Prompt goes on stdin for claude; agy only takes it as -p=."""
     schema = json.dumps(SCHEMA)
@@ -145,7 +161,7 @@ def parse_output(cli, out):
         result = env.get("structured_output") or extract_json(env.get("response"))
     if not isinstance(result, dict) or result.get("category") not in CATEGORIES:
         raise ValueError("no valid category in: " + out.strip()[:200])
-    return result
+    return normalize(result)
 
 
 _LOCK = threading.Lock()  # one CLI call at a time: protects the subscription quota
@@ -155,14 +171,25 @@ def classify(sender, subject, body, reply_to=""):
     cli = os.environ.get("AI_CLI", "claude").strip() or "claude"
     model = os.environ.get("AI_MODEL", "").strip()
     timeout = int(os.environ.get("AI_TIMEOUT", "120"))
-    prompt = PROMPT.format(sender=sender or "", reply_to=reply_to or "", subject=subject or "",
-                           body=(body or "")[:BODY_LIMIT])
+    prompt = PROMPT.format(sender=fence(sender), reply_to=fence(reply_to), subject=fence(subject),
+                           body=fence((body or "")[:BODY_LIMIT]))
     cmd, stdin = build_command(cli, prompt, model)
     if not shutil.which(cmd[0]):
         raise RuntimeError(f"{cmd[0]} not found on PATH")
     # Drop variables that make a nested claude think it runs inside another Claude Code session.
     env = {k: v for k, v in os.environ.items()
            if k not in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT")}
+    for attempt in (1, 2):  # one retry: CLI hiccups (network, rate limits) are often transient
+        try:
+            result = run_cli(cli, cmd, stdin, timeout, env)
+            result["cli"] = cli
+            return result
+        except (ValueError, RuntimeError):
+            if attempt == 2:
+                raise
+
+
+def run_cli(cli, cmd, stdin, timeout, env):
     with _LOCK, tempfile.TemporaryDirectory(prefix="jrt-") as cwd:
         try:
             p = subprocess.run(cmd, input=stdin, capture_output=True, text=True,
@@ -172,9 +199,7 @@ def classify(sender, subject, body, reply_to=""):
             raise RuntimeError(f"{cli} timed out after {timeout}s")
     if p.returncode != 0 and not p.stdout.strip():
         raise RuntimeError(f"{cli} exited {p.returncode}: {(p.stderr or '').strip()[:300]}")
-    result = parse_output(cli, p.stdout)
-    result["cli"] = cli
-    return result
+    return parse_output(cli, p.stdout)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -198,9 +223,16 @@ class Handler(BaseHTTPRequestHandler):
         try:
             length = int(self.headers.get("Content-Length", "0"))
             req = json.loads(self.rfile.read(length) or b"{}")
+            if not isinstance(req, dict):
+                raise TypeError("body must be a JSON object")
+        except (ValueError, TypeError) as e:
+            return self._send(400, {"error": f"bad request: {e}"})
+        try:
             self._send(200, classify(req.get("from"), req.get("subject"), req.get("body"), req.get("reply_to")))
         except (ValueError, RuntimeError) as e:
             self._send(502, {"error": str(e)})
+        except Exception as e:  # always answer, so n8n logs the reply as unclassified instead of hanging
+            self._send(500, {"error": f"{type(e).__name__}: {e}"})
 
     def log_message(self, fmt, *args):  # no email content in logs, only the request line
         sys.stderr.write("%s %s\n" % (self.log_date_time_string(), fmt % args))

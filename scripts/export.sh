@@ -23,7 +23,7 @@ for path in sorted(pathlib.Path("workflows").glob("*.json")):
 sys.exit(1 if bad else 0)
 EOF
 
-if grep -rEn '@(gmail|yahoo|icloud|outlook)\.com' workflows/; then
+if grep -rEn '@(gmail|yahoo|icloud|outlook|hotmail)\.com' workflows/; then
   echo "STOP: real-looking email addresses in the export (PLAN.md gotcha 6). Unpin data and re-export." >&2
   exit 1
 fi

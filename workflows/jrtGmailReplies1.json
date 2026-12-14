@@ -58,7 +58,7 @@
         "specifyBody": "json",
         "jsonBody": "={{ JSON.stringify({ from: $json.from, reply_to: $json.reply_to, subject: $json.subject, body: $json.body }) }}",
         "options": {
-          "timeout": 180000
+          "timeout": 600000
         }
       },
       "id": "6d1f3a52-1b7e-4c1e-9a10-000000000003",
@@ -68,7 +68,9 @@
       "position": [
         480,
         0
-      ]
+      ],
+      "onError": "continueRegularOutput",
+      "notes": "Continues on error: a failed classification still reaches the Sheet and the phone as \"unclassified\", so no reply is lost."
     },
     {
       "parameters": {
@@ -82,7 +84,7 @@
           "conditions": [
             {
               "id": "6d1f3a52-1b7e-4c1e-9a10-0000000000c1",
-              "leftValue": "={{ $json.category }}",
+              "leftValue": "={{ $json.category ?? 'unclassified' }}",
               "rightValue": "not_job_related",
               "operator": {
                 "type": "string",
@@ -106,7 +108,7 @@
     {
       "parameters": {
         "mode": "runOnceForEachItem",
-        "jsCode": "// One flat record per job reply: the email fields from \"Normalize + filter\" plus the bridge's\n// verdict. Later nodes read $json only (PLAN.md milestone 5 -> Matching).\nconst mail = $('Normalize + filter').item.json;\nreturn {\n  json: {\n    message_id: mail.message_id,\n    received_at: mail.received_at,\n    sender: mail.sender,\n    from_address: mail.from_address,\n    reply_to: mail.reply_to,\n    subject: mail.subject,\n    gmail_link: mail.gmail_link,\n    category: $json.category,\n    confidence: $json.confidence,\n    employer: $json.employer || '',\n    summary: $json.summary || '',\n    next_step: $json.next_step || '',\n  },\n};\n"
+        "jsCode": "// One flat record per job reply: the email fields from \"Normalize + filter\" plus the bridge's\n// verdict. Later nodes read $json only (PLAN.md milestone 5 -> Matching).\n// If the bridge failed (Classify continues on error), the reply is still logged and pushed as\n// \"unclassified\" instead of being lost: the Gmail Trigger won't offer the same email again.\nconst mail = $('Normalize + filter').item.json;\nconst failed = !$json.category;\nconst reason = String($json.error?.message || $json.error || 'no category returned').slice(0, 200);\nreturn {\n  json: {\n    message_id: mail.message_id,\n    received_at: mail.received_at,\n    sender: mail.sender,\n    from_address: mail.from_address,\n    reply_to: mail.reply_to,\n    subject: mail.subject,\n    gmail_link: mail.gmail_link,\n    category: failed ? 'unclassified' : $json.category,\n    confidence: failed ? '' : $json.confidence,\n    employer: $json.employer || '',\n    summary: failed ? `Could not classify automatically (${reason}).` : ($json.summary || ''),\n    next_step: failed ? 'Open the email and sort it by hand.' : ($json.next_step || ''),\n  },\n};\n"
       },
       "id": "6d1f3a52-1b7e-4c1e-9a10-000000000007",
       "name": "Collect reply",
@@ -329,7 +331,7 @@
         "url": "={{ $env.NTFY_SERVER }}",
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({\n  topic: $env.NTFY_TOPIC,\n  title: $json.category.replace(/_/g, ' ') + ': ' + ($json.employer || $json.sender),\n  message: $json.summary + ($json.next_step ? '\\nNext: ' + $json.next_step : '') + '\\n' + ($json.application ? 'Application: ' + $json.application : 'No matching application'),\n  click: $json.gmail_link,\n  tags: [{ interview: 'calendar', screening_question: 'question', test_task: 'hammer_and_wrench', offer: 'tada', rejection: 'x' }[$json.category] || 'briefcase'],\n  priority: ['interview', 'offer', 'test_task', 'screening_question'].includes($json.category) ? 4 : 3\n}) }}",
+        "jsonBody": "={{ JSON.stringify({\n  topic: $env.NTFY_TOPIC,\n  title: $json.category.replace(/_/g, ' ') + ': ' + ($json.employer || $json.sender),\n  message: $json.summary + ($json.next_step ? '\\nNext: ' + $json.next_step : '') + '\\n' + ($json.application ? 'Application: ' + $json.application : 'No matching application'),\n  click: $json.gmail_link,\n  tags: [{ interview: 'calendar', screening_question: 'question', test_task: 'hammer_and_wrench', offer: 'tada', rejection: 'x', unclassified: 'warning' }[$json.category] || 'briefcase'],\n  priority: ['interview', 'offer', 'test_task', 'screening_question', 'unclassified'].includes($json.category) ? 4 : 3\n}) }}",
         "options": {}
       },
       "id": "6d1f3a52-1b7e-4c1e-9a10-000000000006",

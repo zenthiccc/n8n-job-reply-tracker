@@ -2,7 +2,9 @@
 
 **An AI-assisted inbox triage pipeline for a job search.** A self-hosted [n8n](https://n8n.io) workflow watches Gmail for replies to job applications, has an LLM classify and summarise each one, links it to the application it answers, logs it to Google Sheets and pushes it to my phone. Every morning at 8 it sends a digest of the replies I haven't dealt with yet.
 
-> **In daily use since December 2026.** 10/10 on the labelled sample set · about 6 s per email · read-only Gmail access · no API keys or per-call AI costs · 11 offline tests for the workflow logic.
+> **In daily use since December 2026.** 10/10 on the labelled sample set · about 6 s per email · read-only Gmail access · no API keys or per-call AI costs · 21 offline tests.
+
+**Jump to:** [Architecture](#architecture) · [Setup](#setup) · [Day-to-day use](#day-to-day-use) · [Troubleshooting](#troubleshooting) · [Privacy and security](#privacy-and-security)
 
 ![The n8n workflow: Gmail Trigger → Normalize + filter → Classify (bridge) → Job replies only → Collect reply → Get applications → Match application → Append to Sheet → Push to phone (ntfy)](docs/workflow.png)
 
@@ -24,7 +26,7 @@
 | Data | **Google Sheets** (Replies, Applications), **Google Forms** | Reply log, application log, `ARRAYFORMULA` columns for ids, reply counts and last reply |
 | Email | **Gmail API** via OAuth 2.0, `gmail.readonly` scope only | Source of replies; the workflow can't send, label or delete mail |
 | Notifications | **ntfy** (ntfy.sh + phone app) | Per-reply push and the morning digest |
-| Logic and tests | **JavaScript** (n8n Code nodes), **Node.js** (`node:assert`, no packages), **Bash** | Normalising, matching and digest code, run offline against synthetic data straight from the workflow JSON |
+| Logic and tests | **JavaScript** (n8n Code nodes), **Node.js** (`node:assert`, no packages), **Python `unittest`**, **Bash** | Normalising, matching and digest code, run offline against synthetic data straight from the workflow JSON |
 
 ## Architecture
 
@@ -99,8 +101,8 @@ sequenceDiagram
 - **Structured output, untrusted input.** Email text is treated as data: the CLI runs with all tools disabled (`claude --tools ""`) or in plan mode (`agy`), in an empty temporary folder, and the bridge only passes on JSON that matches a fixed schema. n8n never executes model output.
 - **Deterministic matching, not AI matching.** Replies are linked to applications by ordered, explainable rules (contact email, company domain, company name, role in the subject). Ambiguous matches are left empty rather than guessed, and the digest flags them.
 - **Least privilege.** Gmail access is limited to `gmail.readonly`; the Google client runs in Google's Personal mode (one account, no unverified-app screen, no 7-day token expiry). Secrets (ntfy topic, Sheet ID) live in `.env` and reach the workflow through `$env`, so the exported JSON is safe to commit.
-- **Fail-safe defaults.** If the Applications tab can't be read, replies are still logged and pushed, just unmatched. Restarts never re-send old mail: the trigger keeps a cursor of the last message it handled.
-- **Testable low-code.** `scripts/test_workflows.mjs` pulls the JavaScript out of the workflow JSON and runs it against synthetic replies and applications, so the matching and digest logic is tested without n8n running.
+- **Fail-safe defaults.** If classification fails, the reply is still logged and pushed as `unclassified`; if the Applications tab can't be read, replies are logged unmatched. Restarts never re-send old mail: the trigger keeps a cursor of the last message it handled.
+- **Testable low-code.** `scripts/test_workflows.mjs` pulls the JavaScript out of the workflow JSON and runs it against synthetic replies and applications, so the matching, fallback and digest logic is tested without n8n running. `scripts/test_bridge.py` covers the bridge's parsing, prompt fencing, retry and HTTP errors without calling a CLI.
 
 ## Screenshots
 
@@ -117,6 +119,7 @@ sequenceDiagram
 1. **Gmail Trigger** checks the inbox every minute (search `in:inbox -category:promotions -category:social -category:forums`, read and unread).
 2. **Normalize + filter** (Code node) pulls out sender, Reply-To, subject and the plain-text body (trimmed to 4,000 characters). It drops onlinejobs.ph mail unless it's an employer message relayed through the site's contact form.
 3. **Classify (bridge)** sends that to a small HTTP service on the host, [`scripts/classify_bridge.py`](scripts/classify_bridge.py). The service runs headless `claude -p` (Claude Code) or `agy -p` (Antigravity CLI) and returns JSON with a fixed schema: `category`, `confidence`, `employer`, `summary` and `next_step`.
+   If the call fails (bridge down, CLI logged out, rate limit), the bridge has already retried once; the node then continues instead of failing, and the reply goes on as `unclassified` with the error in its summary. Nothing is lost: the Gmail Trigger never offers the same email twice.
 4. **Job replies only** drops `not_job_related` (newsletters, job alerts, receipts, everything else).
 5. **Collect reply** (Code node) puts the email fields and the bridge's verdict into one record.
 6. **Get applications** reads the Sheet's **Applications** tab once per run, and **Match application** (Code node) links each reply to the application it answers. The first rule that hits wins:
@@ -132,7 +135,7 @@ A second workflow, **morning digest**, runs at 08:00 (Asia/Manila). It reads the
 
 You log applications with a Google Form ("Job application log") whose answers land in the **Applications** tab. Formulas there show each application's `id`, how many `replies` it has and its `last_reply`. n8n only reads that tab, never writes to it.
 
-Categories: `interview`, `screening_question`, `test_task`, `rejection`, `offer`, `other_job_reply`.
+Categories: `interview`, `screening_question`, `test_task`, `rejection`, `offer`, `other_job_reply`, plus `unclassified` when classification failed.
 
 ### Why a bridge instead of an n8n AI node
 
@@ -264,15 +267,69 @@ docker exec -e N8N_RUNNERS_BROKER_PORT=5690 -u node n8n n8n execute --id=jrtMorn
 
 (The separate broker port avoids clashing with the running n8n.)
 
-The matching and digest code is also tested offline, straight from the workflow JSON: `node scripts/test_workflows.mjs` (Node 18+, no packages).
+Offline tests, no packages needed: `node scripts/test_workflows.mjs` (Node 18+) runs the Code nodes straight from the workflow JSON; `python3 scripts/test_bridge.py` tests the bridge without calling a CLI.
 
-## Running it
+## Day-to-day use
+
+### 1. Log each application
+
+Right after you apply, fill in the **Job application log** Form (add its link to your phone's home screen):
+
+| Field | Why it matters |
+|---|---|
+| **Company**, **Role** | Required. Shown in pushes and the digest; the fallback for matching (company name or role in the reply's subject). |
+| **Contact email** | The strongest match: a reply from this exact address, or from the same company domain, is linked for certain. Use the recruiter's or hiring manager's address when you have it. |
+| **Job link** | A link on the company's own site also matches by domain. Job-board links (LinkedIn, Indeed, onlinejobs.ph…) don't. |
+| **Where**, **Notes** | For you; not used for matching. |
+
+The **Applications** tab then shows each application's `id`, how many `replies` it got and its `last_reply`. Its `status` column is yours (for example *applied*, *interviewing*, *closed*).
+
+### 2. When a reply arrives
+
+Within about a minute you get a push, for example:
+
+> **interview: Brightloop Labs**
+> Brightloop Labs invites you to a 30-minute video call.
+> Next: Reply with a time for Wed 16 Dec
+> Application: Brightloop Labs – Automation Specialist
+
+- **Tap it** to open the email in Gmail. Interviews, offers, test tasks, screening questions and `unclassified` replies come at high priority; rejections and other replies at normal priority.
+- The same reply is a new row in the **Replies** tab with status `new`.
+- **"No matching application"** means the application wasn't logged, or two applications fit equally well. To link it yourself, copy the application's `id` into the row's `application_id`; its `replies` count updates.
+- **`unclassified`** means the AI step failed (the reason is in the summary). Open the email and set the `category` by hand; see troubleshooting below if it keeps happening.
+- Newsletters, job alerts, receipts and "we received your application" confirmations never reach the Sheet or your phone.
+
+### 3. The morning digest
+
+At 08:00 one push lists every reply still at status `new`, oldest first, with its age and next step, for example `• test task – Quillstack (3d): Send the Loom walkthrough by Fri (no application)`. Tapping it opens the Sheet. Once you've dealt with a reply, change its `status` to anything else (`done`, `replied`, `waiting`…) and it leaves the digest. No open replies, no push.
+
+### 4. Keep it running
 
 - It works while the Mac is awake and Docker Desktop is open. The bridge starts at login.
 - Mail that arrives while n8n is stopped, read or not, is picked up once when it starts again (up to 10 per poll). Restarts don't re-send old mail: the trigger remembers the time of the last message it handled.
 - **Google logins:** with a Personal-mode client they don't expire on a schedule. With a Testing-mode app they expire every 7 days: when runs fail with an auth error, open each credential in n8n and sign in again.
 - Times are written in `Asia/Manila`. Change `GENERIC_TIMEZONE` and `TZ` in `docker-compose.yml`, the zone in the **Append to Sheet** `received_at` expression, both workflows' timezone setting, and the `+08:00` offset in the digest's **Open replies** node.
-- After editing a workflow in n8n, run `node scripts/test_workflows.mjs` and `scripts/export.sh` and commit `workflows/`. The script strips the owner block, timestamps and version IDs. It refuses to export if any test data is pinned, or if the file contains a gmail/yahoo/icloud/outlook address.
+- After editing a workflow in n8n, run the two test scripts and `scripts/export.sh` and commit `workflows/`. The script strips the owner block, timestamps and version IDs. It refuses to export if any test data is pinned, or if the file contains a gmail/yahoo/icloud/outlook/hotmail address.
+
+Quick health check:
+
+```sh
+docker ps --filter name=n8n --format '{{.Status}}'   # "Up …"
+curl -s localhost:8765/health                         # {"ok": true, "cli": "claude"}
+```
+
+Every run is listed under each workflow's **Executions** tab in n8n (http://localhost:5678).
+
+### Troubleshooting
+
+| Symptom | Likely cause | Fix |
+|---|---|---|
+| No pushes and no new rows | Docker Desktop closed or the Mac was asleep | Open Docker Desktop. n8n restarts by itself and picks up the mail it missed, once. |
+| Pushes say `unclassified` with "ECONNREFUSED" | The bridge isn't running | `scripts/install_bridge_agent.sh`, then check `~/Library/Logs/job-reply-bridge.log` |
+| `unclassified` with "claude exited…" or a login message | The CLI's login expired or hit a limit | Run `claude -p "say ok"` in Terminal (or `agy login --status`) and sign in again |
+| Failed runs mentioning Google auth | The Google sign-in was revoked or expired | In n8n, open the Gmail or Google Sheets credential and click **Sign in with Google** |
+| Rows appear but the phone stays quiet | The ntfy app isn't subscribed to the topic | Subscribe to the `NTFY_TOPIC` from `.env` on `ntfy.sh` |
+| Replies land with no application | The application wasn't logged, or the contact email is missing | Log it in the Form (with the contact email if you have it) and fill in `application_id` on the existing row |
 
 ## Privacy and security
 
@@ -292,6 +349,7 @@ The matching and digest code is also tested offline, straight from the workflow 
 | `workflows/jrtGmailReplies1.json` | The reply workflow (source of truth) |
 | `workflows/jrtMorningDigest1.json` | The 08:00 digest workflow |
 | `scripts/test_workflows.mjs` | Runs the Code nodes from the JSON on synthetic data |
+| `scripts/test_bridge.py` | Offline tests for the bridge (parsing, prompt fencing, retry, HTTP errors) |
 | `scripts/classify_bridge.py` | Host-side classifier: HTTP `POST /classify`, plus `classify FILE...` for tests |
 | `scripts/install_bridge_agent.sh` | Installs or removes the bridge's macOS launch agent |
 | `scripts/export.sh` | Exports the workflows from n8n and cleans them |

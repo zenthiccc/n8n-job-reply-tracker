@@ -63,6 +63,21 @@ test('Collect reply flattens the email and the verdict', () => {
   assert.equal(out.body, undefined, 'body must not travel further than the bridge');
 });
 
+test('a failed classification is kept as "unclassified", not dropped', () => {
+  const mail = { message_id: 'x', received_at: '2026-12-14T12:00:00.000Z', sender: 'Grace <g@northpeak.example.com>',
+    from_address: 'g@northpeak.example.com', reply_to: '', subject: 'Offer', gmail_link: 'https://mail.google.com/mail/u/0/#all/x' };
+  const out = run(codeOf(reply, 'Collect reply'), {
+    json: { error: { message: 'connect ECONNREFUSED 192.168.65.254:8765' } },
+    nodes: { 'Normalize + filter': [mail] },
+  }).json;
+  assert.equal(out.category, 'unclassified');
+  assert.equal(out.subject, 'Offer');
+  assert.match(out.summary, /ECONNREFUSED/);
+  assert.equal(out.next_step, 'Open the email and sort it by hand.');
+  const filter = reply.nodes.find((n) => n.name === 'Job replies only').parameters.conditions.conditions[0].leftValue;
+  assert.match(filter, /\?\? 'unclassified'/, 'the filter must let failed items through');
+});
+
 test('each sample reply finds its application by the intended rule', () => {
   const got = Object.fromEntries(matchAll(APPS).map((r) => [r.message_id, r.application_id]));
   assert.deepEqual(got, {

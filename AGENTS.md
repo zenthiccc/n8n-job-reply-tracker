@@ -8,4 +8,4 @@ n8n workflow (self-hosted in Docker): Gmail replies to job applications → host
 - **The workflow JSON in `workflows/` is the source of truth.** After editing in the n8n editor, run `scripts/export.sh` and commit the diff. To restore: `docker exec -u node -it n8n n8n import:workflow --separate --input=/home/node/workflows/`.
 - **Privacy:** never commit `.env`, credentials exports, pinned or execution data, or real emails. Test data lives in `samples/` and is synthetic. Grep exports for real addresses before committing (PLAN.md gotcha 6).
 - The workflow only reads Gmail. Never add a node that sends, deletes or modifies mail.
-- Test changes against `samples/` (classification accuracy, PLAN.md milestone 2) before relying on live mail. After changing a Code node, run `node scripts/test_workflows.mjs` (matching and digest, read straight from the workflow JSON).
+- Test changes against `samples/` (classification accuracy, PLAN.md milestone 2) before relying on live mail. After changing a Code node, run `node scripts/test_workflows.mjs` (matching, fallback and digest, read straight from the workflow JSON); after changing the bridge, `python3 scripts/test_bridge.py`.
