@@ -2,7 +2,7 @@
 
 **An AI-assisted inbox triage pipeline for a job search.** A self-hosted [n8n](https://n8n.io) workflow watches Gmail for replies to job applications, has an LLM classify and summarise each one, links it to the application it answers, logs it to Google Sheets and pushes it to my phone. Every morning at 8 it sends a digest of the replies I haven't dealt with yet.
 
-> **In daily use since December 2026.** 10/10 on the labelled sample set · about 6 s per email · read-only Gmail access · no API keys or per-call AI costs · 21 offline tests.
+> **In daily use since December 2026.** 10/10 on the labelled sample set · about 6 s per email · read-only Gmail access · no API keys or per-call AI costs · 29 offline tests.
 
 **Jump to:** [Architecture](#architecture) · [Setup](#setup) · [Day-to-day use](#day-to-day-use) · [Troubleshooting](#troubleshooting) · [Privacy and security](#privacy-and-security)
 
@@ -61,6 +61,7 @@ flowchart TB
     Sheet -- "applications" --> Reply
     Reply -- "new row" --> Sheet
     Sheet -- "open replies<br/>08:00" --> Digest
+    Gmail -- "your replies?<br/>(read-only)" --> Digest
     Reply -- "push" --> Ntfy
     Digest -- "digest" --> Ntfy
     Ntfy --> Phone
@@ -131,7 +132,7 @@ sequenceDiagram
 7. **Append to Sheet** adds a row to the **Replies** tab: received_at, from, employer, subject, category, confidence, summary, next_step, gmail_link, status (`new`), application ("Company – Role") and application_id.
 8. **Push to phone (ntfy)** sends a notification titled, for example, "interview: Brightloop Labs", with the summary, the next step and the matched application. Tapping it opens the email in Gmail.
 
-A second workflow, **morning digest**, runs at 08:00 (Asia/Manila). It reads the Replies tab and pushes one notification listing every reply still at status `new`, oldest first, with its age, next step and "(no application)" where none matched; tapping it opens the Sheet. Change a reply's status (to `done`, for example) to drop it from the digest. Nothing open means no push.
+A second workflow, **morning digest**, runs at 08:00 (Asia/Manila). It reads the Replies tab, looks up each reply still at status `new` in Gmail (labels and dates only) to leave out the ones you've already answered in the same thread, and pushes one notification listing the rest, oldest first, with its age, next step and "(no application)" where none matched; tapping it opens the Sheet. Change a reply's status (to `done`, for example) to drop it from the digest. Nothing open means no push.
 
 You log applications with a Google Form ("Job application log") whose answers land in the **Applications** tab. Formulas there show each application's `id`, how many `replies` it has and its `last_reply`. n8n only reads that tab, never writes to it.
 
@@ -245,7 +246,7 @@ docker exec -u node n8n n8n import:workflow --separate --input=/home/node/workfl
 This imports **Job Reply Tracker** and **Job Reply Tracker – morning digest**. In each, pick your credentials (the IDs in the JSON are from the original install), then save and **Publish**:
 
 - **Job Reply Tracker:** Gmail in **Gmail Trigger**; Google Sheets in **Get applications** and **Append to Sheet**.
-- **Morning digest:** Google Sheets in **Read replies**.
+- **Morning digest:** Google Sheets in **Read replies**; Gmail in **Gmail: find thread** and **Gmail: thread messages**.
 
 ### 8. Subscribe on your phone
 
@@ -301,7 +302,7 @@ Within about a minute you get a push, for example:
 
 ### 3. The morning digest
 
-At 08:00 one push lists every reply still at status `new`, oldest first, with its age and next step, for example `• test task – Quillstack (3d): Send the Loom walkthrough by Fri (no application)`. Tapping it opens the Sheet. Once you've dealt with a reply, change its `status` to anything else (`done`, `replied`, `waiting`…) and it leaves the digest. No open replies, no push.
+At 08:00 one push lists every reply still at status `new`, oldest first, with its age and next step, for example `• test task – Quillstack (3d): Send the Loom walkthrough by Fri (no application)`. Tapping it opens the Sheet. A reply you've already answered from this Gmail account, in the same thread, is left out and counted on a last line such as `+2 you've answered (still "new" in the Sheet)`; a reply sent from another address or in a new thread doesn't count. Once you've dealt with a reply, change its `status` to anything else (`done`, `replied`, `waiting`…) and it leaves the digest. No open replies, no push.
 
 ### 4. Keep it running
 

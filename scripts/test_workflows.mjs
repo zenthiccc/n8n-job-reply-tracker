@@ -118,41 +118,99 @@ test('empty tab, error item and blank rows are ignored', () => {
   assert.equal(matchAll([{ row_number: 7, Company: '', Role: '', id: '' }])[1].application_id, '');
 });
 
-// Digest
-const digest = codeOf(workflow('jrtMorningDigest1.json'), 'Open replies');
+// Digest: Open replies -> two Gmail lookups (one thread per open reply) -> Build digest.
+const dwf = workflow('jrtMorningDigest1.json');
+const openCode = codeOf(dwf, 'Open replies');
+const buildCode = codeOf(dwf, 'Build digest');
 const day = (d) => new Date(Date.now() - d * 86400000).toLocaleString('sv-SE', { timeZone: 'Asia/Manila' }).slice(0, 16);
-const row = (o) => ({ received_at: day(1), from: 'x', employer: 'Acme', subject: 's', category: 'interview', next_step: '', status: 'new', application: 'Acme – Dev', ...o });
+let nextId = 0;
+const row = (o) => ({ received_at: day(1), from: 'x', employer: 'Acme', subject: 's', category: 'interview', next_step: '', status: 'new',
+  application: 'Acme – Dev', gmail_link: `https://mail.google.com/mail/u/0/#all/19b2c0ffee${(nextId += 1)}`, ...o });
+const failedLookup = () => ({ error: { message: 'Requested entity was not found.' } });
+// Runs the digest the way n8n does: items cross nodes as JSON; with nothing open the Gmail and build nodes never run.
+const digest = (rows, threadOf = failedLookup) => {
+  const open = JSON.parse(JSON.stringify(run(openCode, { input: rows }).map((i) => i.json)));
+  if (!open.length) return [];
+  return run(buildCode, { input: open.map(threadOf), nodes: { 'Open replies': open } }).map((i) => i.json);
+};
+// A Gmail thread (format=minimal) holding the reply, plus your own messages `hours` after it (negative = before).
+const HOUR = 3600000;
+const thread = (sentHours = [], { labels = ['SENT'] } = {}) => (r) => {
+  const at = r.t + 5 * 60000; // Gmail's time is exact; the Sheet's received_at is cut to the minute
+  return { id: 't1', messages: [{ id: r.message_id, labelIds: ['INBOX', 'UNREAD'], internalDate: String(at) },
+    ...sentHours.map((h, k) => ({ id: `s${k}`, labelIds: labels, internalDate: String(at + h * HOUR) }))] };
+};
 
 test('digest lists open replies oldest first with age, next step and unmatched flag', () => {
-  const [out] = run(digest, { input: [
+  const [out] = digest([
     row({ employer: 'Brightloop Labs', received_at: day(0), next_step: 'confirm by Wed' }),
     row({ employer: 'Quillstack', category: 'test_task', received_at: day(3), application: '' }),
     row({ employer: 'Done Co', status: 'done' }),
-  ] }).map((i) => i.json);
+  ]);
   assert.equal(out.title, '2 open job replies');
   assert.equal(out.message, '• test task – Quillstack (3d) (no application)\n• interview – Brightloop Labs (today): confirm by Wed');
 });
 
 test('digest treats a reply linked by hand (application_id only) as matched', () => {
-  const [out] = run(digest, { input: [row({ application: '', application_id: 'A261215093000' })] }).map((i) => i.json);
+  const [out] = digest([row({ application: '', application_id: 'A261215093000' })]);
   assert.doesNotMatch(out.message, /no application/);
 });
 
 test('digest reads US-style dates too', () => {
   const us = new Date(Date.now() - 2 * 86400000).toLocaleString('en-US', { timeZone: 'Asia/Manila', hour12: false }).replace(',', '');
-  const [out] = run(digest, { input: [row({ received_at: us })] }).map((i) => i.json);
+  const [out] = digest([row({ received_at: us })]);
   assert.match(out.message, /\(2d\)/);
 });
 
 test('digest caps at 10 lines', () => {
-  const [out] = run(digest, { input: Array.from({ length: 13 }, (_, i) => row({ employer: `E${i}` })) }).map((i) => i.json);
+  const [out] = digest(Array.from({ length: 13 }, (_, i) => row({ employer: `E${i}` })));
   assert.equal(out.message.split('\n').length, 11);
   assert.match(out.message, /\+3 more$/);
 });
 
 test('digest sends nothing when no reply is open', () => {
-  assert.deepEqual(run(digest, { input: [row({ status: 'done' }), row({ status: 'Done' })] }), []);
-  assert.deepEqual(run(digest, { input: [] }), []);
+  assert.deepEqual(run(openCode, { input: [row({ status: 'done' }), row({ status: 'Done' })] }), []);
+  assert.deepEqual(digest([]), []);
+});
+
+test('Open replies takes the message id from gmail_link', () => {
+  const [a, b] = run(openCode, { input: [row({ gmail_link: 'https://mail.google.com/mail/u/0/#all/19b2abc0123def45' }), row({ gmail_link: '' })] })
+    .map((i) => i.json);
+  assert.equal(a.message_id, '19b2abc0123def45');
+  assert.equal(b.message_id, '');
+});
+
+test('digest leaves out a reply you answered later in the same thread', () => {
+  const rows = [row({ employer: 'Answered Co' }), row({ employer: 'Waiting Co' })];
+  const out = digest(rows, (r) => (r.employer === 'Answered Co' ? thread([2]) : thread([]))(r));
+  assert.equal(out[0].title, '1 open job reply');
+  assert.equal(out[0].message, '• interview – Waiting Co (1d)\n+1 you\'ve answered (still "new" in the Sheet)');
+  assert.equal(out[0].answered, 1);
+});
+
+test('your message from before the reply (the application itself) does not count', () => {
+  const [out] = digest([row({ employer: 'Applied Co' })], thread([-24]));
+  assert.match(out.message, /Applied Co/);
+  assert.equal(out.answered, 0);
+});
+
+test('a draft is not an answer', () => {
+  const [out] = digest([row({ employer: 'Draft Co' })], thread([1], { labels: ['DRAFT'] }));
+  assert.match(out.message, /Draft Co/);
+});
+
+test('a failed Gmail lookup keeps the reply in the digest', () => {
+  const [out] = digest([row({ employer: 'Lost Co', gmail_link: '' })]);
+  assert.match(out.message, /Lost Co/);
+});
+
+test('reply found in thread under another id: falls back to received_at', () => {
+  const [out] = digest([row({ employer: 'Moved Co' })], (r) => ({ messages: [{ id: 'other', labelIds: ['SENT'], internalDate: String(r.t + 2 * HOUR) }] }));
+  assert.equal(out, undefined, 'answered two hours after received_at, so nothing is left to push');
+});
+
+test('everything answered: no push', () => {
+  assert.deepEqual(digest([row({}), row({})], thread([3])), []);
 });
 
 console.log(failures ? `\n${failures} failed` : '\nall passed');
