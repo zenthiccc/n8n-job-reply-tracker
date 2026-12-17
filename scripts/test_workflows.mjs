@@ -133,6 +133,11 @@ test('digest lists open replies oldest first with age, next step and unmatched f
   assert.equal(out.message, '• test task – Quillstack (3d) (no application)\n• interview – Brightloop Labs (today): confirm by Wed');
 });
 
+test('digest treats a reply linked by hand (application_id only) as matched', () => {
+  const [out] = run(digest, { input: [row({ application: '', application_id: 'A261215093000' })] }).map((i) => i.json);
+  assert.doesNotMatch(out.message, /no application/);
+});
+
 test('digest reads US-style dates too', () => {
   const us = new Date(Date.now() - 2 * 86400000).toLocaleString('en-US', { timeZone: 'Asia/Manila', hour12: false }).replace(',', '');
   const [out] = run(digest, { input: [row({ received_at: us })] }).map((i) => i.json);

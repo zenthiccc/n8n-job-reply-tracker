@@ -295,7 +295,7 @@ Within about a minute you get a push, for example:
 
 - **Tap it** to open the email in Gmail. Interviews, offers, test tasks, screening questions and `unclassified` replies come at high priority; rejections and other replies at normal priority.
 - The same reply is a new row in the **Replies** tab with status `new`.
-- **"No matching application"** means the application wasn't logged, or two applications fit equally well. To link it yourself, copy the application's `id` into the row's `application_id`; its `replies` count updates.
+- **"No matching application"** means the application wasn't logged, or two applications fit equally well. To link it yourself, copy the application's `id` into the row's `application_id`; its `replies` count updates and the morning digest stops flagging it "(no application)".
 - **`unclassified`** means the AI step failed (the reason is in the summary). Open the email and set the `category` by hand; see troubleshooting below if it keeps happening.
 - Newsletters, job alerts, receipts and "we received your application" confirmations never reach the Sheet or your phone.
 
