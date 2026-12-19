@@ -1,6 +1,6 @@
 #!/bin/sh
 # Install (or reinstall) the classify bridge as a macOS launch agent: starts at login, restarts if it dies.
-# It runs in your GUI session, so `claude` uses its normal Keychain login (PLAN.md -> Headless CLIs).
+# It runs in your GUI session, so `agy` / `claude` uses its normal Keychain login (PLAN.md -> Headless CLIs).
 #   scripts/install_bridge_agent.sh            install and start
 #   scripts/install_bridge_agent.sh uninstall  stop and remove
 set -e

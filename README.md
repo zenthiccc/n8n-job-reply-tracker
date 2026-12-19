@@ -2,7 +2,7 @@
 
 **An AI-assisted inbox triage pipeline for a job search.** A self-hosted [n8n](https://n8n.io) workflow watches Gmail for replies to job applications, has an LLM classify and summarise each one, links it to the application it answers, logs it to Google Sheets and pushes it to my phone. Every morning at 8 it sends a digest of the replies I haven't dealt with yet.
 
-> **In daily use since December 2026.** 10/10 on the labelled sample set · about 6 s per email · read-only Gmail access · no API keys or per-call AI costs · 29 offline tests.
+> **In daily use since December 2026.** 10/10 on the labelled sample set · read-only Gmail access · no API keys or per-call AI costs · 33 offline tests.
 
 **Jump to:** [Architecture](#architecture) · [Setup](#setup) · [Day-to-day use](#day-to-day-use) · [Troubleshooting](#troubleshooting) · [Privacy and security](#privacy-and-security)
 
@@ -21,7 +21,7 @@
 | Layer | Technology | Role |
 |---|---|---|
 | Orchestration | **n8n 3.5** (self-hosted), **Docker Compose** | Two workflows: the reply pipeline (Gmail Trigger, polling every minute) and the 08:00 digest (Schedule Trigger) |
-| AI classification | **Claude Code CLI** (`claude -p`, headless) or **Antigravity CLI** (`agy -p`) | Sorts each email into 7 categories and extracts employer, summary and next step as JSON |
+| AI classification | **Antigravity CLI** (`agy -p`, headless, default) or **Claude Code CLI** (`claude -p`) | Sorts each email into 7 categories and extracts employer, summary and next step as JSON |
 | AI bridge | **Python 3** (standard library only), **macOS launchd** | A local HTTP service (`127.0.0.1:8765`) that n8n calls, so the CLI can use the host's subscription login |
 | Data | **Google Sheets** (Replies, Applications), **Google Forms** | Reply log, application log, `ARRAYFORMULA` columns for ids, reply counts and last reply |
 | Email | **Gmail API** via OAuth 2.0, `gmail.readonly` scope only | Source of replies; the workflow can't send, label or delete mail |
@@ -46,7 +46,7 @@ flowchart TB
             Digest["Digest workflow"]
         end
         Bridge["Classify bridge<br/>Python"]
-        CLI["claude -p"]
+        CLI["agy -p"]
     end
 
     LLM(["LLM"])
@@ -62,6 +62,7 @@ flowchart TB
     Reply -- "new row" --> Sheet
     Sheet -- "open replies<br/>08:00" --> Digest
     Gmail -- "your replies?<br/>(read-only)" --> Digest
+    Digest -- "mark replied" --> Sheet
     Reply -- "push" --> Ntfy
     Digest -- "digest" --> Ntfy
     Ntfy --> Phone
@@ -75,7 +76,7 @@ sequenceDiagram
     participant G as Gmail
     participant N as n8n
     participant B as Bridge
-    participant L as claude -p
+    participant L as agy -p
     participant S as Sheet
     participant P as Phone
 
@@ -119,7 +120,7 @@ sequenceDiagram
 
 1. **Gmail Trigger** checks the inbox every minute (search `in:inbox -category:promotions -category:social -category:forums`, read and unread).
 2. **Normalize + filter** (Code node) pulls out sender, Reply-To, subject and the plain-text body (trimmed to 4,000 characters). It drops onlinejobs.ph mail unless it's an employer message relayed through the site's contact form.
-3. **Classify (bridge)** sends that to a small HTTP service on the host, [`scripts/classify_bridge.py`](scripts/classify_bridge.py). The service runs headless `claude -p` (Claude Code) or `agy -p` (Antigravity CLI) and returns JSON with a fixed schema: `category`, `confidence`, `employer`, `summary` and `next_step`.
+3. **Classify (bridge)** sends that to a small HTTP service on the host, [`scripts/classify_bridge.py`](scripts/classify_bridge.py). The service runs headless `agy -p` (Antigravity CLI) or `claude -p` (Claude Code) and returns JSON with a fixed schema: `category`, `confidence`, `employer`, `summary` and `next_step`.
    If the call fails (bridge down, CLI logged out, rate limit), the bridge has already retried once; the node then continues instead of failing, and the reply goes on as `unclassified` with the error in its summary. Nothing is lost: the Gmail Trigger never offers the same email twice.
 4. **Job replies only** drops `not_job_related` (newsletters, job alerts, receipts, everything else).
 5. **Collect reply** (Code node) puts the email fields and the bridge's verdict into one record.
@@ -132,7 +133,7 @@ sequenceDiagram
 7. **Append to Sheet** adds a row to the **Replies** tab: received_at, from, employer, subject, category, confidence, summary, next_step, gmail_link, status (`new`), application ("Company – Role") and application_id.
 8. **Push to phone (ntfy)** sends a notification titled, for example, "interview: Brightloop Labs", with the summary, the next step and the matched application. Tapping it opens the email in Gmail.
 
-A second workflow, **morning digest**, runs at 08:00 (Asia/Manila). It reads the Replies tab, looks up each reply still at status `new` in Gmail (labels and dates only) to leave out the ones you've already answered in the same thread, and pushes one notification listing the rest, oldest first, with its age, next step and "(no application)" where none matched; tapping it opens the Sheet. Change a reply's status (to `done`, for example) to drop it from the digest. Nothing open means no push.
+A second workflow, **morning digest**, runs at 08:00 (Asia/Manila). It reads the Replies tab, looks up each reply still at status `new` in Gmail to check whether you've already answered in the same thread, updates answered rows in the Sheet (`status` → `replied`, plus `replied_at` and your quote-stripped `my_reply`), and pushes one notification listing the unanswered ones, oldest first, with their age, next step and "(no application)" where none matched; tapping it opens the Sheet. You can still change a reply's `status` by hand (`done`, `waiting`…) to drop it from the digest. Nothing open means no push (answered rows are still updated in the Sheet).
 
 You log applications with a Google Form ("Job application log") whose answers land in the **Applications** tab. Formulas there show each application's `id`, how many `replies` it has and its `last_reply`. n8n only reads that tab, never writes to it.
 
@@ -146,13 +147,13 @@ To use an API key instead, replace the **Classify (bridge)** node with n8n's **T
 
 ### Accuracy
 
-On the 10 made-up emails in [`samples/`](samples/) (one per category, plus 4 that aren't job replies, two of them onlinejobs.ph mail), both CLIs scored **10/10**. `claude` took about 6 s per email and `agy` about 21 s ([results](samples/RESULTS.md)). `claude` is the default.
+On the 10 made-up emails in [`samples/`](samples/) (one per category, plus 4 that aren't job replies, two of them onlinejobs.ph mail), both CLIs scored **10/10**. `agy` took about 21 s per email and `claude` about 6 s ([results](samples/RESULTS.md)). `agy` is the default.
 
 ## Requirements
 
 - macOS with **Docker Desktop**. The bridge is installed as a macOS launch agent. On Linux, run `python3 scripts/classify_bridge.py serve` under systemd instead.
 - **Python 3.9+** (standard library only).
-- **Claude Code** (`claude`), logged in with a Claude subscription, **or** **Antigravity CLI** (`agy`), logged in with a Google account.
+- **Antigravity CLI** (`agy`), logged in with a Google account, **or** **Claude Code** (`claude`), logged in with a Claude subscription.
 - A **Google account** (Gmail, Sheets, Forms) and a free Google Cloud project for the OAuth client (created in step 4).
 - The **ntfy** app on your phone (free, no account).
 
@@ -167,12 +168,12 @@ cp .env.example .env
 sed -i '' "s/^NTFY_TOPIC=.*/NTFY_TOPIC=jrt-$(openssl rand -hex 12)/" .env
 ```
 
-`AI_CLI` in `.env` picks `claude` (default) or `agy`.
+`AI_CLI` in `.env` picks `agy` (default) or `claude`.
 
 ### 2. Start the classify bridge
 
 ```sh
-claude -p "say ok"                  # or: agy login --status
+agy login --status                  # or: claude -p "say ok"
 scripts/install_bridge_agent.sh     # launch agent: starts at login, restarts if it stops
 curl -s localhost:8765/health
 python3 scripts/classify_bridge.py classify samples/*.txt   # optional accuracy check
@@ -213,10 +214,10 @@ Do this twice in n8n (**Overview → Credentials → Create credential**), once 
 ### 6. Create the Sheet and the application Form
 
 1. Create a Google Sheet, for example "Job replies", and rename its first tab to **Replies**.
-2. Copy this line and paste it into cell A1 of **Replies** (pasting splits it into 12 columns; typing it doesn't):
+2. Copy this line and paste it into cell A1 of **Replies** (pasting splits it into 14 columns; typing it doesn't):
 
    ```
-   received_at	from	employer	subject	category	confidence	summary	next_step	gmail_link	status	application	application_id
+   received_at	from	employer	subject	category	confidence	summary	next_step	gmail_link	status	application	application_id	replied_at	my_reply
    ```
 
 3. Create a Google Form, for example "Job application log", with these questions. Their titles become the column headers, so keep them exact:
@@ -246,7 +247,7 @@ docker exec -u node n8n n8n import:workflow --separate --input=/home/node/workfl
 This imports **Job Reply Tracker** and **Job Reply Tracker – morning digest**. In each, pick your credentials (the IDs in the JSON are from the original install), then save and **Publish**:
 
 - **Job Reply Tracker:** Gmail in **Gmail Trigger**; Google Sheets in **Get applications** and **Append to Sheet**.
-- **Morning digest:** Google Sheets in **Read replies**; Gmail in **Gmail: find thread** and **Gmail: thread messages**.
+- **Morning digest:** Google Sheets in **Read replies** and **Mark replied in Sheet**; Gmail in **Gmail: find thread**, **Gmail: thread messages** and **Gmail: get my reply**.
 
 ### 8. Subscribe on your phone
 
@@ -302,7 +303,7 @@ Within about a minute you get a push, for example:
 
 ### 3. The morning digest
 
-At 08:00 one push lists every reply still at status `new`, oldest first, with its age and next step, for example `• test task – Quillstack (3d): Send the Loom walkthrough by Fri (no application)`. Tapping it opens the Sheet. A reply you've already answered from this Gmail account, in the same thread, is left out and counted on a last line such as `+2 you've answered (still "new" in the Sheet)`; a reply sent from another address or in a new thread doesn't count. Once you've dealt with a reply, change its `status` to anything else (`done`, `replied`, `waiting`…) and it leaves the digest. No open replies, no push.
+At 08:00 one push lists every reply still at status `new`, oldest first, with its age and next step, for example `• test task – Quillstack (3d): Send the Loom walkthrough by Fri (no application)`. Tapping it opens the Sheet. Any reply you've already answered from this Gmail account in the same thread is automatically updated in the Sheet (`status` → `replied`, `replied_at`, and `my_reply` with the quoted previous email stripped), left out of the open list, and counted on a last line such as `+2 marked "replied" in the Sheet`. A reply sent from another address or in a new thread isn't detected. You can still change `status` by hand (`done`, `waiting`…) at any time. No open replies, no push.
 
 ### 4. Keep it running
 
@@ -316,7 +317,7 @@ Quick health check:
 
 ```sh
 docker ps --filter name=n8n --format '{{.Status}}'   # "Up …"
-curl -s localhost:8765/health                         # {"ok": true, "cli": "claude"}
+curl -s localhost:8765/health                         # {"ok": true, "cli": "agy"}
 ```
 
 Every run is listed under each workflow's **Executions** tab in n8n (http://localhost:5678).
@@ -327,7 +328,7 @@ Every run is listed under each workflow's **Executions** tab in n8n (http://loca
 |---|---|---|
 | No pushes and no new rows | Docker Desktop closed or the Mac was asleep | Open Docker Desktop. n8n restarts by itself and picks up the mail it missed, once. |
 | Pushes say `unclassified` with "ECONNREFUSED" | The bridge isn't running | `scripts/install_bridge_agent.sh`, then check `~/Library/Logs/job-reply-bridge.log` |
-| `unclassified` with "claude exited…" or a login message | The CLI's login expired or hit a limit | Run `claude -p "say ok"` in Terminal (or `agy login --status`) and sign in again |
+| `unclassified` with "agy exited…" or a login message | The CLI's login expired or hit a limit | Run `agy login --status` in Terminal (or `claude -p "say ok"`) and sign in again |
 | Failed runs mentioning Google auth | The Google sign-in was revoked or expired | In n8n, open the Gmail or Google Sheets credential and click **Sign in with Google** |
 | Rows appear but the phone stays quiet | The ntfy app isn't subscribed to the topic | Subscribe to the `NTFY_TOPIC` from `.env` on `ntfy.sh` |
 | Replies land with no application | The application wasn't logged, or the contact email is missing | Log it in the Form (with the contact email if you have it) and fill in `application_id` on the existing row |

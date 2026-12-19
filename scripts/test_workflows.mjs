@@ -118,20 +118,28 @@ test('empty tab, error item and blank rows are ignored', () => {
   assert.equal(matchAll([{ row_number: 7, Company: '', Role: '', id: '' }])[1].application_id, '');
 });
 
-// Digest: Open replies -> two Gmail lookups (one thread per open reply) -> Build digest.
+// Digest: Open replies -> two Gmail lookups -> Check threads -> (Build digest) + (Answered only -> get my reply -> Format reply update).
 const dwf = workflow('jrtMorningDigest1.json');
 const openCode = codeOf(dwf, 'Open replies');
+const checkCode = codeOf(dwf, 'Check threads');
 const buildCode = codeOf(dwf, 'Build digest');
+const formatCode = codeOf(dwf, 'Format reply update');
 const day = (d) => new Date(Date.now() - d * 86400000).toLocaleString('sv-SE', { timeZone: 'Asia/Manila' }).slice(0, 16);
 let nextId = 0;
 const row = (o) => ({ received_at: day(1), from: 'x', employer: 'Acme', subject: 's', category: 'interview', next_step: '', status: 'new',
   application: 'Acme – Dev', gmail_link: `https://mail.google.com/mail/u/0/#all/19b2c0ffee${(nextId += 1)}`, ...o });
 const failedLookup = () => ({ error: { message: 'Requested entity was not found.' } });
-// Runs the digest the way n8n does: items cross nodes as JSON; with nothing open the Gmail and build nodes never run.
-const digest = (rows, threadOf = failedLookup) => {
+const b64url = (s) => Buffer.from(s, 'utf8').toString('base64url');
+// Runs the digest the way n8n does: items cross nodes as JSON; with nothing open the Gmail and downstream nodes never run.
+const checkThreads = (rows, threadOf = failedLookup) => {
   const open = JSON.parse(JSON.stringify(run(openCode, { input: rows }).map((i) => i.json)));
   if (!open.length) return [];
-  return run(buildCode, { input: open.map(threadOf), nodes: { 'Open replies': open } }).map((i) => i.json);
+  return JSON.parse(JSON.stringify(run(checkCode, { input: open.map(threadOf), nodes: { 'Open replies': open } }).map((i) => i.json)));
+};
+const digest = (rows, threadOf = failedLookup) => {
+  const checked = checkThreads(rows, threadOf);
+  if (!checked.length) return [];
+  return run(buildCode, { input: checked }).map((i) => i.json);
 };
 // A Gmail thread (format=minimal) holding the reply, plus your own messages `hours` after it (negative = before).
 const HOUR = 3600000;
@@ -184,7 +192,7 @@ test('digest leaves out a reply you answered later in the same thread', () => {
   const rows = [row({ employer: 'Answered Co' }), row({ employer: 'Waiting Co' })];
   const out = digest(rows, (r) => (r.employer === 'Answered Co' ? thread([2]) : thread([]))(r));
   assert.equal(out[0].title, '1 open job reply');
-  assert.equal(out[0].message, '• interview – Waiting Co (1d)\n+1 you\'ve answered (still "new" in the Sheet)');
+  assert.equal(out[0].message, '• interview – Waiting Co (1d)\n+1 marked "replied" in the Sheet');
   assert.equal(out[0].answered, 1);
 });
 
@@ -209,8 +217,118 @@ test('reply found in thread under another id: falls back to received_at', () => 
   assert.equal(out, undefined, 'answered two hours after received_at, so nothing is left to push');
 });
 
-test('everything answered: no push', () => {
-  assert.deepEqual(digest([row({}), row({})], thread([3])), []);
+test('everything answered: no push, but Check threads still tags rows for Sheet update', () => {
+  const rows = [row({ received_at: '2026-12-18 09:00' }), row({ received_at: '2026-12-18 10:00' })];
+  assert.deepEqual(digest(rows, thread([3])), []);
+  const checked = checkThreads(rows, thread([4, 1]));
+  assert.equal(checked.length, 2);
+  assert.equal(checked[0].is_answered, true);
+  assert.equal(checked[0].sent_message_id, 's1', 'picks the earliest SENT message after the reply');
+  assert.equal(checked[0].replied_at, '2026-12-18 10:05');
+});
+
+test('Format reply update extracts plain text and strips wrapped quoted replies', () => {
+  const answered = [
+    { gmail_link: 'https://mail.google.com/mail/u/0/#all/m1', replied_at: '2026-12-19 10:15' },
+    { gmail_link: 'https://mail.google.com/mail/u/0/#all/m2', replied_at: '2026-12-19 10:20' },
+  ];
+  const body1 = [
+    'Hi Priya,',
+    '',
+    'Thursday at 10am works great for me! Looking forward to it.',
+    '',
+    'On Wed, Dec 16, 2026 at 2:15 PM Priya Nair',
+    '<priya@brightloop.example.com> wrote:',
+    '',
+    '> Could you join a 30-minute video call on Thursday?',
+  ].join('\r\n');
+  const body2 = [
+    'Thanks for the update!',
+    '',
+    'On Thu, Dec 17, 2026 at 1:06\u202fAM Alex Rivera <alex@northpeak.example.com>',
+    'wrote:',
+    '',
+    '> Original message here',
+  ].join('\r\n');
+  const sentMsg1 = {
+    id: 's1',
+    snippet: 'fallback snippet',
+    payload: {
+      mimeType: 'multipart/mixed',
+      parts: [
+        { mimeType: 'text/plain', filename: 'notes.txt', body: { data: b64url('attachment should be ignored') } },
+        {
+          mimeType: 'multipart/alternative',
+          parts: [
+            { mimeType: 'text/plain', body: { data: b64url(body1) } },
+            { mimeType: 'text/html', body: { data: b64url('<p>HTML version</p>') } },
+          ],
+        },
+      ],
+    },
+  };
+  const sentMsg2 = { id: 's2', payload: { mimeType: 'text/plain', body: { data: b64url(body2) } } };
+  const [out1, out2] = run(formatCode, { input: [sentMsg1, sentMsg2], nodes: { 'Answered only': answered } }).map((i) => i.json);
+  assert.deepEqual(out1, {
+    gmail_link: 'https://mail.google.com/mail/u/0/#all/m1',
+    status: 'replied',
+    replied_at: '2026-12-19 10:15',
+    my_reply: 'Hi Priya,\n\nThursday at 10am works great for me! Looking forward to it.',
+  });
+  assert.equal(out2.my_reply, 'Thanks for the update!');
+});
+
+test('Format reply update falls back to HTML (stripping gmail_quote) and then snippet', () => {
+  const answered = [
+    { gmail_link: 'https://mail.google.com/mail/u/0/#all/m1', replied_at: '2026-12-19 10:15' },
+    { gmail_link: 'https://mail.google.com/mail/u/0/#all/m2', replied_at: '2026-12-19 11:00' },
+  ];
+  const htmlMsg = {
+    id: 's1',
+    payload: {
+      mimeType: 'text/html',
+      body: { data: b64url('<div>Sounds good &amp; I&#39;ll be there!</div><div class="gmail_quote">Old message</div>') },
+    },
+  };
+  const snippetMsg = { id: 's2', snippet: 'Thanks&#39; a lot &mdash; sent!', payload: { mimeType: 'multipart/mixed', parts: [] } };
+  const out = run(formatCode, { input: [htmlMsg, snippetMsg], nodes: { 'Answered only': answered } }).map((i) => i.json);
+  assert.equal(out[0].my_reply, "Sounds good & I'll be there!");
+  assert.equal(out[1].my_reply, "Thanks' a lot &mdash; sent!");
+});
+
+test('Format reply update caps length, escapes Sheets formula prefixes, and tolerates fetch errors', () => {
+  const answered = [
+    { gmail_link: 'https://mail.google.com/mail/u/0/#all/m1', replied_at: '2026-12-19 10:15' },
+    { gmail_link: 'https://mail.google.com/mail/u/0/#all/m2', replied_at: '2026-12-19 10:20' },
+    { gmail_link: 'https://mail.google.com/mail/u/0/#all/m3', replied_at: '2026-12-19 10:25' },
+  ];
+  const longText = 'word '.repeat(150);
+  const out = run(formatCode, {
+    input: [
+      { id: 's1', payload: { mimeType: 'text/plain', body: { data: b64url(longText) } } },
+      { id: 's2', payload: { mimeType: 'text/plain', body: { data: b64url('+1 sounds great!') } } },
+      { error: { message: 'Request failed with status code 500' } },
+    ],
+    nodes: { 'Answered only': answered },
+  }).map((i) => i.json);
+  assert.equal(out[0].my_reply.length <= 500, true);
+  assert.match(out[0].my_reply, /…$/);
+  assert.equal(out[1].my_reply, "'+1 sounds great!");
+  assert.deepEqual(out[2], {
+    gmail_link: 'https://mail.google.com/mail/u/0/#all/m3',
+    status: 'replied',
+    replied_at: '2026-12-19 10:25',
+    my_reply: '',
+  });
+});
+
+test('Mark replied in Sheet updates status, replied_at and my_reply matched on gmail_link', () => {
+  const node = dwf.nodes.find((n) => n.name === 'Mark replied in Sheet');
+  assert.ok(node, 'Mark replied in Sheet node missing');
+  assert.equal(node.parameters.operation, 'update');
+  assert.equal(node.parameters.columns.mappingMode, 'autoMapInputData');
+  assert.deepEqual(node.parameters.columns.matchingColumns, ['gmail_link']);
+  assert.equal(node.parameters.options.handlingExtraData, 'insertInNewColumn');
 });
 
 console.log(failures ? `\n${failures} failed` : '\nall passed');

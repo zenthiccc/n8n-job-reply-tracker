@@ -9,10 +9,10 @@ one-sentence summary and the next step (PLAN.md -> Data model).
   classify_bridge.py classify FILE [...]    # classify synthetic sample files, print JSON lines
 
 HTTP: POST /classify  {"from", "reply_to", "subject", "body"}  -> 200 {category, confidence, employer, ...}
-      GET  /health    -> 200 {"ok": true, "cli": "claude"}
+      GET  /health    -> 200 {"ok": true, "cli": "agy"}
 
 Settings (environment, or .env next to docker-compose.yml):
-  AI_CLI         claude (default) | agy
+  AI_CLI         agy (default) | claude
   AI_MODEL       optional model name passed to the CLI (default: the CLI's own default)
   AI_TIMEOUT     seconds per call (default 120)
   BRIDGE_PORT    default 8765
@@ -167,8 +167,12 @@ def parse_output(cli, out):
 _LOCK = threading.Lock()  # one CLI call at a time: protects the subscription quota
 
 
+def active_cli():
+    return os.environ.get("AI_CLI", "agy").strip() or "agy"
+
+
 def classify(sender, subject, body, reply_to=""):
-    cli = os.environ.get("AI_CLI", "claude").strip() or "claude"
+    cli = active_cli()
     model = os.environ.get("AI_MODEL", "").strip()
     timeout = int(os.environ.get("AI_TIMEOUT", "120"))
     prompt = PROMPT.format(sender=fence(sender), reply_to=fence(reply_to), subject=fence(subject),
@@ -213,7 +217,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/health":
-            self._send(200, {"ok": True, "cli": os.environ.get("AI_CLI", "claude")})
+            self._send(200, {"ok": True, "cli": active_cli()})
         else:
             self._send(404, {"error": "not found"})
 
@@ -257,7 +261,7 @@ def main(argv):
     if len(argv) >= 1 and argv[0] == "serve":
         port = int(os.environ.get("BRIDGE_PORT", "8765"))
         server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-        print(f"classify bridge on http://127.0.0.1:{port} using {os.environ.get('AI_CLI', 'claude')}",
+        print(f"classify bridge on http://127.0.0.1:{port} using {active_cli()}",
               file=sys.stderr)
         server.serve_forever()
     elif len(argv) >= 2 and argv[0] == "classify":
